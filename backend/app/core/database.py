@@ -48,7 +48,15 @@ def _build_engine_url(raw_url: str) -> str:
 
 db_url = _build_engine_url(settings.database_url)
 is_sqlite = db_url.startswith("sqlite")
-connect_args = {"check_same_thread": False} if is_sqlite else {}
+if is_sqlite:
+    connect_args: dict[str, object] = {"check_same_thread": False}
+elif db_url.startswith("postgresql+psycopg"):
+    # Supabase's transaction pooler (port 6543) hands each transaction to any server
+    # connection, so psycopg's automatic prepared statements collide across clients
+    # ("prepared statement _pg3_0 already exists"). Never prepare.
+    connect_args = {"prepare_threshold": None}
+else:
+    connect_args = {}
 
 from sqlalchemy import event
 import sqlite3

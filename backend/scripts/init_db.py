@@ -119,6 +119,15 @@ def main() -> None:
     ):
         run_sql_file(base / script)
 
+    # Optional: pgvector semantic search. Needs the pgvector extension (Supabase has it in the
+    # "extensions" schema). Without it the chatbot keeps working on keyword search alone.
+    optional = "009_pgvector_hybrid_search.sql"
+    try:
+        run_sql_file(base / optional)
+    except Exception as exc:
+        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        print(f"[init_db] Skipped {optional} (vector search stays off): {first_line}")
+
 
 if __name__ == "__main__":
     main()

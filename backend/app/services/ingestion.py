@@ -18,6 +18,7 @@ except Exception:  # pragma: no cover - optional runtime dependency
 from app.core.config import get_settings
 from app.models import Chunk, Document
 from app.parsers.pdf_parser import ParsedDocument, parse_pdf_document
+from app.services import embeddings
 from app.services.chunking import structure_aware_chunking
 from app.services.date_utils import add_months
 from app.services.metadata_generator import MetadataGenerator
@@ -350,8 +351,10 @@ class IngestionService:
         for chunk in chunk_records:
             db.add(chunk)
 
+        embedding_inputs = embeddings.snapshot_chunks(chunk_records)
         db.commit()
         db.refresh(doc)
+        embeddings.store_chunk_embeddings(db, embedding_inputs)
         return doc, len(chunk_records)
 
     def ingest_vendor_table(
@@ -372,6 +375,7 @@ class IngestionService:
             raise ValueError("Unsupported tabular format. Use CSV/XLSX/XLS.")
 
         created_docs: list[Document] = []
+        vendor_chunks: list[Chunk] = []
         row_count = 0
         for index, row in df.fillna("").iterrows():
             row_count += 1
@@ -419,7 +423,10 @@ class IngestionService:
                 metadata_json={"row_number": index + 1},
             )
             db.add(chunk)
+            vendor_chunks.append(chunk)
             created_docs.append(doc)
 
+        embedding_inputs = embeddings.snapshot_chunks(vendor_chunks)
         db.commit()
+        embeddings.store_chunk_embeddings(db, embedding_inputs)
         return created_docs, row_count

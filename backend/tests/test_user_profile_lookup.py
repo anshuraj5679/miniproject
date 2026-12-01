@@ -91,3 +91,29 @@ def test_recover_id_explains_when_email_delivery_is_disabled() -> None:
         assert "Settings" in str(response.json()["detail"])
     finally:
         app.dependency_overrides.clear()
+
+
+def test_recover_id_is_rate_limited_per_email(monkeypatch) -> None:
+    from app.api import routes
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "email_notifications_enabled", True)
+    sent: list[str] = []
+    monkeypatch.setattr(
+        routes._notification_service,
+        "_send_email",
+        lambda *, recipient_email, subject, body: sent.append(recipient_email),
+    )
+    monkeypatch.setattr(routes, "rate_limiter", type(routes.rate_limiter)())
+    app.dependency_overrides[get_db] = _profiles_db()
+    try:
+        client = TestClient(app)
+        payload = {"email": "asha@example.com", "userType": "consumer"}
+        statuses = [client.post("/api/v1/auth/recover-id", json=payload).status_code for _ in range(4)]
+        assert statuses == [200, 200, 200, 429]
+        assert sent == ["asha@example.com"] * 3
+        # The limit is per destination address, not global.
+        other = client.post("/api/v1/auth/recover-id", json={"email": "shop@example.com", "userType": "merchant"})
+        assert other.status_code == 200
+    finally:
+        app.dependency_overrides.clear()

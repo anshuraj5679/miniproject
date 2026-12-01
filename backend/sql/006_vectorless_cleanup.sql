@@ -1,3 +1,6 @@
+-- The pgvector extension is intentionally kept: 009_pgvector_hybrid_search.sql uses it for
+-- chunks.embedding. (Dropping it here failed on every init_db run once 009 was applied.)
+
 ALTER TABLE IF EXISTS chunks
 DROP COLUMN IF EXISTS embedding_vector;
 
@@ -18,5 +21,3 @@ BEGIN
     END IF;
 END;
 $$;
-
-DROP EXTENSION IF EXISTS vector;

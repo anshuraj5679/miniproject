@@ -40,7 +40,7 @@ services:
       - key: GOOGLE_GEMINI_API_KEY
         sync: false
       - key: GOOGLE_GEMINI_MODEL
-        value: gemini-3.6-flash
+        value: gemini-3.1-flash-lite
       - key: LLM_PROVIDER_ORDER
         value: claude,gemini,openrouter
       # Optional JSON map of service tokens to roles, e.g. {"<long-random-secret>": "analyst"}.

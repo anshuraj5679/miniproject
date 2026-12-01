@@ -2,6 +2,31 @@ import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_APP_API_BASE_URL || '/api';
 
+/**
+ * Axios errors read "Request failed with status code 500". Replace that with the reason the
+ * API route returned ({ error } or FastAPI's { detail }) so the UI can show it to the user.
+ */
+function withServerMessage(error: unknown): unknown {
+  const data = (error as { response?: { data?: unknown } })?.response?.data;
+  if (!data || typeof data !== 'object' || !(error instanceof Error)) return error;
+  const record = data as Record<string, unknown>;
+  const candidates = [record.error, record.detail, record.message];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      error.message = candidate;
+      return error;
+    }
+    if (candidate && typeof candidate === 'object') {
+      const nested = (candidate as Record<string, unknown>).detail ?? (candidate as Record<string, unknown>).message;
+      if (typeof nested === 'string' && nested.trim()) {
+        error.message = nested;
+        return error;
+      }
+    }
+  }
+  return error;
+}
+
 class ApiClient {
   private client: AxiosInstance;
 
@@ -34,13 +59,13 @@ class ApiClient {
       async (error) => {
         const original = error?.config as (AxiosRequestConfig & { _authRetried?: boolean }) | undefined;
         if (typeof window === 'undefined' || error?.response?.status !== 401 || !original || original._authRetried) {
-          return Promise.reject(error);
+          return Promise.reject(withServerMessage(error));
         }
         original._authRetried = true;
         const { refreshAccessToken } = await import('@/lib/auth-client');
         const { useAuthStore } = await import('@/lib/store/auth-store');
         const freshToken = await refreshAccessToken().catch(() => null);
-        if (!freshToken) return Promise.reject(error);
+        if (!freshToken) return Promise.reject(withServerMessage(error));
         await useAuthStore.getState().setToken(freshToken);
         return this.client.request(original);
       }

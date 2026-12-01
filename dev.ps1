@@ -38,7 +38,8 @@ $services = [ordered]@{
         Script = {
             param($dir, $bindHost, $bindPort, $py)
             Set-Location $dir
-            & $py -m uvicorn app.main:app --reload --host $bindHost --port $bindPort 2>&1 |
+            # Cap graceful shutdown so a code reload never waits on a long in-flight request.
+            & $py -m uvicorn app.main:app --reload --timeout-graceful-shutdown 10 --host $bindHost --port $bindPort 2>&1 |
                 ForEach-Object { "[backend] $_" }
         }
         Arguments = @($backendDir, $BackendHost, $BackendPort, $python)

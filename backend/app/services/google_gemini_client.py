@@ -114,8 +114,9 @@ def google_gemini_extract_image_metadata(image_bytes: bytes, filename: str) -> d
                 temperature=0.0,
                 response_mime_type="application/json",
                 response_json_schema=INVOICE_SCHEMA,
-                # Extraction runs in the background job queue, so it can afford retries.
-                http_options=_http_options(settings.google_gemini_timeout_seconds, attempts=2),
+                # No same-model retry: an overloaded model is slow to fail, so move straight on
+                # to the fallback model instead (see _generate).
+                http_options=_http_options(settings.google_gemini_timeout_seconds),
             ),
         )
     except genai_errors.APIError as exc:

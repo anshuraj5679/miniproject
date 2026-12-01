@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from datetime import date
 from typing import Any
 
 from app.core.config import get_settings
@@ -36,20 +38,49 @@ class GroundedAnswerGenerator:
 
     @staticmethod
     def _fallback_answer(query: str, hits: list[RetrievalHit], calculations: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
-        snippets = [f"[{hit.chunk_id}] {hit.summary or hit.content[:180]}" for hit in hits[:5]]
-        answer = "Grounded response based on retrieved chunks:\n" + "\n".join(snippets)
+        """Used when no AI provider answered: list the matching bills instead of raw chunk text."""
+        _ = query
+        bills: list[str] = []
+        seen: set[str] = set()
+        for hit in hits:
+            key = str(hit.document_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            parts = [hit.vendor or "Unknown seller"]
+            if hit.bill_id:
+                parts.append(f"invoice {hit.bill_id}")
+            if hit.date:
+                parts.append(hit.date.strftime("%d %b %Y"))
+            if hit.total_amount is not None:
+                parts.append(f"total ₹{hit.total_amount:,.2f}")
+            bills.append("- " + ", ".join(parts))
+        answer = (
+            "The AI assistant is busy right now, so I can't write a full answer. Please try again in a minute."
+        )
+        if bills:
+            answer += "\n\nThese saved bills match your question:\n" + "\n".join(bills[:5])
         if calculations.get("gst_anomalies"):
             answer += f"\nDetected GST anomalies: {len(calculations['gst_anomalies'])}"
         if policy.get("missing_vendor_tax_ids"):
             answer += f"\nMissing vendor tax IDs: {len(policy['missing_vendor_tax_ids'])}"
-
-        claims = [{"text": snippet, "citations": [str(hits[idx].chunk_id)]} for idx, snippet in enumerate(snippets[: len(hits)])]
         return {
             "answer": answer,
-            "claims": claims,
+            "claims": [],
             "citation_chunk_ids": [str(hit.chunk_id) for hit in hits[:8]],
             "numeric_claims": [{"metric": "document_total_sum", "value": calculations.get("document_total_sum")}],
         }
+
+    @staticmethod
+    def _answer_from_broken_json(raw: str) -> str:
+        """Recover the "answer" text from JSON that was cut off or malformed."""
+        match = re.search(r'"answer"\s*:\s*"((?:[^"\\]|\\.)*)', raw, re.DOTALL)
+        if not match:
+            return ""
+        try:
+            return json.loads(f'"{match.group(1)}"').strip()
+        except json.JSONDecodeError:
+            return match.group(1).replace("\\n", "\n").strip()
 
     def generate(
         self,
@@ -126,6 +157,8 @@ class GroundedAnswerGenerator:
         context_text = self._context_block(hits)
 
         user_message = (
+            # The model has no clock: without this it invents "today" when computing days left.
+            f"TODAY'S DATE: {date.today().isoformat()}\n\n"
             f"USER QUESTION: {query}\n\n"
             f"PLAN: complexity={plan.complexity}, steps={[step.name for step in plan.steps]}\n\n"
             f"CALCULATIONS: {json.dumps(calculations, default=str)}\n\n"
@@ -144,15 +177,22 @@ class GroundedAnswerGenerator:
         payload = parse_json_object(raw_response)
 
         if not payload or not isinstance(payload, dict):
-            # If JSON parsing completely fails, use raw text as the answer
+            # Not valid JSON. Plain prose is usable as-is; broken JSON (e.g. cut off mid-way) is
+            # salvaged, and if nothing readable is left the bill-list fallback is used.
+            stripped = raw_response.strip()
+            answer_text = self._answer_from_broken_json(stripped) if stripped.startswith(("{", "```")) else stripped
+            if len(answer_text) < 15:
+                return self._fallback_answer(query, hits, calculations, policy)
             return {
-                "answer": raw_response,
+                "answer": answer_text,
                 "claims": [],
                 "citation_chunk_ids": [str(hit.chunk_id) for hit in hits[:8]],
                 "numeric_claims": [],
             }
 
-        payload.setdefault("answer", "")
+        # Valid JSON without a usable answer would show the user an empty reply.
+        if not isinstance(payload.get("answer"), str) or not payload["answer"].strip():
+            return self._fallback_answer(query, hits, calculations, policy)
         payload.setdefault("claims", [])
         payload.setdefault("citation_chunk_ids", [str(hit.chunk_id) for hit in hits[:8]])
         payload.setdefault("numeric_claims", [])

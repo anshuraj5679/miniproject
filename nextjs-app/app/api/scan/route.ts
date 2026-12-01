@@ -266,13 +266,25 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function fetchAsyncJobStatus(jobId: string, authToken?: string) {
-  return backendApiFetch<AsyncExtractionJobStatusResponse>(
-    `/extraction-jobs/${jobId}`,
-    { method: 'GET' },
-    DOCUMENT_FETCH_TIMEOUT_MS,
-    authToken
-  )
+/**
+ * A slow or failed status check (the database is a long round trip away, and busy while the job
+ * runs) does not mean the job failed: report it as still processing and let the caller poll again.
+ */
+async function fetchAsyncJobStatus(jobId: string, authToken?: string): Promise<AsyncExtractionJobStatusResponse> {
+  try {
+    return await backendApiFetch<AsyncExtractionJobStatusResponse>(
+      `/extraction-jobs/${jobId}`,
+      { method: 'GET' },
+      DOCUMENT_FETCH_TIMEOUT_MS,
+      authToken
+    )
+  } catch (error) {
+    if (error instanceof BackendApiError && error.status >= 500) {
+      const now = new Date().toISOString()
+      return { jobId, status: 'processing', filename: '', createdAt: now, updatedAt: now }
+    }
+    throw error
+  }
 }
 
 async function waitForAsyncJob(jobId: string, authToken: string | undefined, maxWaitMs: number) {
@@ -486,6 +498,15 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const authToken = resolveRequestAuthToken(request)
+    // Same policy as POST. Without a user token backendApiFetch falls back to the service
+    // token, which the backend does not scope to any user, so it must never be reachable
+    // anonymously in production.
+    const allowServiceTokenFallback =
+      process.env.NODE_ENV !== 'production' ||
+      String(process.env.ALLOW_SCAN_SERVICE_TOKEN_FALLBACK || '').trim().toLowerCase() === 'true'
+    if (!authToken && !allowServiceTokenFallback) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
     const jobId = String(request.nextUrl.searchParams.get('jobId') || '').trim()
     if (!jobId) {
       return NextResponse.json({ error: 'jobId is required' }, { status: 400 })

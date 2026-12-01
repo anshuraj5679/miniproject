@@ -1,15 +1,30 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+import re
+from dataclasses import dataclass, replace
 from datetime import date
 from uuid import UUID
 
-from sqlalchemy import and_, desc, func, literal, select
+from sqlalchemy import and_, asc, desc, func, literal, literal_column, select
 from sqlalchemy.orm import Session
 
 from app.models import Chunk, Document
 from app.core.config import get_settings
 from app.schemas import MetadataFilter
+from app.services import embeddings
+
+logger = logging.getLogger(__name__)
+
+# Reciprocal rank fusion constant (Cormack et al., 2009); 60 is the standard value.
+RRF_K = 60
+
+# Question words that would otherwise match almost every chunk in an OR keyword search.
+_STOPWORDS = frozenset(
+    "a an and are as at be been but by can could did do does for from had has have how i if in into "
+    "is it its me my of on or our please show so than that the their them there these this to was "
+    "we were what when where which who why will with would you your tell give find get".split()
+)
 
 
 @dataclass
@@ -68,15 +83,101 @@ class HybridRetriever:
         query: str,
         filters: MetadataFilter | None = None,
         top_k: int = 8,
-        min_vector_score: float = 0.0,
+        min_vector_score: float | None = None,
     ) -> list[RetrievalHit]:
-        _ = min_vector_score
-        return self._retrieve_with_lexical(
-            db=db,
-            query=query,
-            filters=filters,
-            top_k=top_k,
+        """Hybrid retrieval: keyword ranking + vector similarity, merged with reciprocal rank fusion.
+
+        Vector search is skipped (keyword-only) when embeddings are unavailable for any reason.
+        """
+        candidate_count = max(top_k * 3, 10)
+        keyword_hits = self._retrieve_with_lexical(db=db, query=query, filters=filters, top_k=candidate_count)
+        vector_hits: list[RetrievalHit] = []
+        if embeddings.vector_search_available(db):
+            threshold = self.settings.embedding_min_similarity if min_vector_score is None else min_vector_score
+            vector_hits = self._retrieve_with_vectors(
+                db=db, query=query, filters=filters, top_k=candidate_count, min_similarity=threshold
+            )
+        if not vector_hits:
+            return keyword_hits[:top_k]
+        return self.fuse_rankings(keyword_hits, vector_hits)[:top_k]
+
+    @staticmethod
+    def keyword_tsquery(query: str) -> str:
+        """OR-query of the meaningful words, e.g. "macbook | warranty | end".
+
+        websearch_to_tsquery ANDs every word, so a natural question ("When does my MacBook
+        warranty end?") matched nothing unless every word appeared in one chunk.
+        """
+        words: list[str] = []
+        for word in re.findall(r"[a-z0-9]+", query.lower()):
+            if len(word) < 2 or word in _STOPWORDS or word in words:
+                continue
+            words.append(word)
+        return " | ".join(words[:16])
+
+    @staticmethod
+    def fuse_rankings(*rankings: list[RetrievalHit]) -> list[RetrievalHit]:
+        """Reciprocal rank fusion: score = sum of 1 / (RRF_K + rank) over the lists a chunk appears in."""
+        fused: dict[UUID, RetrievalHit] = {}
+        scores: dict[UUID, float] = {}
+        for ranking in rankings:
+            for rank, hit in enumerate(ranking, start=1):
+                scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+                existing = fused.get(hit.chunk_id)
+                if existing is None:
+                    fused[hit.chunk_id] = hit
+                else:
+                    fused[hit.chunk_id] = replace(
+                        existing,
+                        vector_score=max(existing.vector_score, hit.vector_score),
+                        keyword_score=max(existing.keyword_score, hit.keyword_score),
+                    )
+        ordered = sorted(fused.values(), key=lambda hit: scores[hit.chunk_id], reverse=True)
+        return [replace(hit, score=scores[hit.chunk_id]) for hit in ordered]
+
+    def _retrieve_with_vectors(
+        self,
+        db: Session,
+        query: str,
+        filters: MetadataFilter | None,
+        top_k: int,
+        min_similarity: float,
+    ) -> list[RetrievalHit]:
+        query_vectors = embeddings.embed_texts([query], task_type="RETRIEVAL_QUERY")
+        if not query_vectors:
+            return []
+        distance = embeddings.cosine_distance_expression(query_vectors[0])
+        similarity = (literal(1.0) - distance).label("vector_score")
+        stmt = (
+            select(
+                Chunk.id,
+                Chunk.document_id,
+                Document.bill_id,
+                Document.vendor,
+                Document.date,
+                Document.total_amount,
+                Chunk.chunk_type,
+                Chunk.content,
+                Chunk.summary,
+                Chunk.metadata_json,
+                similarity,
+                literal(0.0).label("keyword_score"),
+                similarity.label("combined_score"),
+            )
+            .join(Document, Document.id == Chunk.document_id)
+            .where(literal_column("chunks.embedding").isnot(None))
+            .where(distance <= 1.0 - min_similarity)
+            .order_by(asc(distance))
+            .limit(top_k)
         )
+        stmt = self._apply_filters(stmt, filters)
+        try:
+            rows = db.execute(stmt).all()
+        except Exception:
+            logger.exception("Vector search failed; using keyword results only.")
+            db.rollback()
+            return []
+        return self._rows_to_hits(rows)
 
     def _retrieve_with_lexical(
         self,
@@ -85,7 +186,10 @@ class HybridRetriever:
         filters: MetadataFilter | None,
         top_k: int,
     ) -> list[RetrievalHit]:
-        ts_query = func.websearch_to_tsquery("simple", query)
+        tsquery_text = self.keyword_tsquery(query)
+        if not tsquery_text:
+            return []
+        ts_query = func.to_tsquery("simple", tsquery_text)
         keyword_expr = func.coalesce(func.ts_rank_cd(Chunk.tsv, ts_query), 0.0).label("keyword_score")
         combined_expr = keyword_expr.label("combined_score")
 

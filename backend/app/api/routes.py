@@ -59,6 +59,7 @@ from app.models import (
 from app.parsers.pdf_parser import extract_invoice_metadata, parse_pdf_document
 from app.services.bedrock_client import configure_bedrock_api_key
 from app.services.gemini_client import gemini_extract_image_metadata, gemini_classify_image
+from app.services import embeddings
 from app.services.claude_client import claude_extract_image_metadata, claude_extraction_enabled
 from app.services.google_gemini_client import google_gemini_enabled, google_gemini_extract_image_metadata
 from app.schemas import (
@@ -498,6 +499,12 @@ def _finalize_async_extraction_job(
         additional_references["merchant_user_id"] = job.merchant_user_id
     if job.user_id:
         additional_references["user_id"] = job.user_id
+    # Same merchant/consumer references the synchronous /ingest/image path records.
+    for key in ("consumer_name", "consumer_email", "consumer_custom_id", "merchant_email"):
+        if request_metadata.get(key):
+            additional_references[key] = str(request_metadata.get(key))
+    if job.merchant_user_id and job.user_id:
+        additional_references["assignment_source"] = "merchant_upload"
 
     document, _chunk_count = _persist_structured_document(
         db=db,
@@ -814,6 +821,24 @@ def recover_custom_id_via_email(
         "deliveryMedium": "EMAIL",
         "message": f"If an account exists, your {account_label} has been emailed.",
     }
+
+    # Unauthenticated and it sends mail: cap it per destination address so it cannot be used
+    # to flood someone's inbox (requests arrive via the web app, so the client IP is shared).
+    allowed, retry_after = rate_limiter.allow(
+        bucket="recover_id_email",
+        key=email,
+        limit=3,
+        window_seconds=900,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "message": "Too many recovery emails requested. Please try again later.",
+                "bucket": "recover_id_email",
+                "retry_after_seconds": retry_after,
+            },
+        )
 
     matched = next(
         (
@@ -3191,7 +3216,11 @@ def _persist_structured_document(
             notes="Auto-created during merchant ingestion workflow",
         )
         db.add(assignment_audit)
+        # The consumer's locker reads the status from the document, not the audit row.
+        if not _safe_references(document).get("assignment_status"):
+            document.references = {**_safe_references(document), "assignment_status": "assigned"}
 
+    embedding_inputs = embeddings.snapshot_chunks(chunk_records)
     db.commit()
     db.refresh(document)
     if review_record is not None:
@@ -3199,6 +3228,8 @@ def _persist_structured_document(
             db.refresh(review_record)
         except Exception:
             pass
+    # Best-effort: without embeddings the chunks stay keyword-searchable.
+    embeddings.store_chunk_embeddings(db, embedding_inputs)
     _sync_document_mirror(services, document)
     return document, len(chunk_records)
 
@@ -4434,7 +4465,7 @@ def example_queries() -> dict[str, list[str]]:
 
 
 @router.post("/ingest/pdf", response_model=IngestPDFResponse)
-async def ingest_pdf(
+def ingest_pdf(
     request: Request,
     file: UploadFile = File(...),
     bill_id: str | None = Form(default=None),
@@ -4475,7 +4506,7 @@ async def ingest_pdf(
 
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Upload a PDF document.")
-    payload = await file.read()
+    payload = file.file.read()
     storage_references = _store_source_blob(
         services=services,
         payload=payload,
@@ -4655,7 +4686,7 @@ async def ingest_pdf(
 
 
 @router.post("/extraction-jobs/image", response_model=AsyncExtractionJobCreateResponse)
-async def create_image_extraction_job(
+def create_image_extraction_job(
     request: Request,
     file: UploadFile = File(...),
     bill_id: str | None = Form(default=None),
@@ -4665,6 +4696,7 @@ async def create_image_extraction_job(
     user_id: str | None = Form(default=None),
     consumer_email: str | None = Form(default=None),
     consumer_name: str | None = Form(default=None),
+    consumer_custom_id: str | None = Form(default=None),
     merchant_user_id: str | None = Form(default=None),
     merchant_name: str | None = Form(default=None),
     merchant_custom_id: str | None = Form(default=None),
@@ -4702,7 +4734,7 @@ async def create_image_extraction_job(
     if not is_image:
         raise HTTPException(status_code=400, detail="Upload an image document.")
 
-    payload = await file.read()
+    payload = file.file.read()
     if not payload:
         raise HTTPException(status_code=400, detail="Uploaded image is empty.")
 
@@ -4723,8 +4755,10 @@ async def create_image_extraction_job(
         "total_amount": total_amount,
         "consumer_email": str(consumer_email or "").strip(),
         "consumer_name": str(consumer_name or "").strip(),
+        "consumer_custom_id": str(consumer_custom_id or "").strip().upper(),
         "merchant_name": str(merchant_name or "").strip(),
         "merchant_custom_id": str(merchant_custom_id or "").strip(),
+        "merchant_email": (str(principal.email or "").strip() if principal.role == "merchant" else ""),
         "ocr_mode": str(ocr_mode or "").strip() or str(settings.async_extraction_ocr_mode or "hybrid"),
     }
     if local_worker_enabled:
@@ -4853,7 +4887,7 @@ def complete_async_extraction_job(
 
 
 @router.post("/ingest/image", response_model=IngestPDFResponse)
-async def ingest_image(
+def ingest_image(
     request: Request,
     file: UploadFile = File(...),
     bill_id: str | None = Form(default=None),
@@ -4901,7 +4935,7 @@ async def ingest_image(
     if not is_image:
         raise HTTPException(status_code=400, detail="Upload an image document.")
 
-    payload = await file.read()
+    payload = file.file.read()
     if not payload:
         raise HTTPException(status_code=400, detail="Uploaded image is empty.")
     storage_references = _store_source_blob(
@@ -5091,7 +5125,7 @@ async def ingest_image(
 
 
 @router.post("/ingest/vendor-table", response_model=IngestVendorTableResponse)
-async def ingest_vendor_table(
+def ingest_vendor_table(
     file: UploadFile = File(...),
     version: int = Form(default=1),
     principal: Principal = Depends(require_roles("admin", "analyst")),
@@ -5101,7 +5135,7 @@ async def ingest_vendor_table(
     _ = principal
     if not file.filename or not file.filename.lower().endswith((".csv", ".xlsx", ".xls")):
         raise HTTPException(status_code=400, detail="Upload CSV/XLSX/XLS vendor table.")
-    payload = await file.read()
+    payload = file.file.read()
     storage_references = _store_source_blob(
         services=services,
         payload=payload,

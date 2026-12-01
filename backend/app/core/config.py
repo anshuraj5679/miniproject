@@ -126,11 +126,20 @@ class Settings(BaseSettings):
     anthropic_chat_effort: str = "medium"
     # --- Google Gemini, called directly (GEMINI_API_KEY above is the OpenRouter key) ---
     google_gemini_api_key: str = ""
-    # Pro models need billing on the Google AI project; Flash works on the free tier.
-    google_gemini_model: str = "gemini-3.6-flash"
+    # Pro models need billing on the Google AI project; Flash models work on the free tier.
+    # Flash-Lite is the default: it read test invoices correctly in ~7s, while gemini-3.6-flash
+    # is often overloaded on the free tier (503 after ~30s).
+    google_gemini_model: str = "gemini-3.1-flash-lite"
     # Tried when the main model is overloaded (503), out of quota (429) or retired (404).
-    google_gemini_fallback_model: str = "gemini-3.1-flash-lite"
-    google_gemini_timeout_seconds: float = 90.0
+    google_gemini_fallback_model: str = "gemini-3.6-flash"
+    google_gemini_timeout_seconds: float = 45.0
+    # --- Semantic search (pgvector + Gemini embeddings); keyword search is the fallback ---
+    embeddings_enabled: bool = True
+    embedding_model: str = "gemini-embedding-001"
+    embedding_timeout_seconds: float = 20.0
+    # Vector matches below this cosine similarity are ignored as unrelated. Calibrated on real
+    # bills: questions about a bill scored 0.57-0.76, unrelated questions 0.50-0.52.
+    embedding_min_similarity: float = 0.55
     # Chatbot answers: first configured provider that succeeds wins.
     llm_provider_order: str = "claude,gemini,openrouter"
     # Total seconds a chat answer may take across all providers (frontend limit is 60s).

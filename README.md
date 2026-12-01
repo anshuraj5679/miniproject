@@ -59,6 +59,10 @@ provider option; see `backend/infra/AWS_DEPLOY.md` and `deploy/ec2/`.
 1. **Supabase**: in the SQL editor run `supabase-full-migration.sql`. On an existing project,
    run `backend/sql/008_supabase_auth_hardening.sql` instead: it moves roles into
    `app_metadata`, backfills existing users, and locks down `user_profiles`.
+   For chatbot semantic search, also run `backend/sql/009_pgvector_hybrid_search.sql` (included in
+   the full migration; `dev.cmd` applies it automatically when pgvector is available), then embed
+   existing bills once with `cd backend && .venv\Scripts\python -m scripts.backfill_embeddings`.
+   Without it the chatbot falls back to keyword search.
 2. **Backend**: copy `backend/.env.example` to `backend/.env` and fill in the Supabase and
    OpenRouter values. Then `pip install -r requirements.txt` and `make run`.
 3. **Web app**: copy `nextjs-app/.env.local.example` to `nextjs-app/.env.local`, then

@@ -39,7 +39,7 @@ import { authFetch } from '@/lib/auth-fetch'
 type WorkspaceTab = 'upload' | 'manual' | 'reassign'
 type NavigationMode = 'workspace' | 'activity'
 type WorkspacePanel = 'inventory' | 'review'
-type NoticeTone = 'success' | 'error'
+type NoticeTone = 'success' | 'error' | 'info'
 
 interface ConsumerLookup {
   userId: string
@@ -297,15 +297,24 @@ function NoticeBanner({
   onOpenDocument?: () => void
 }) {
   const isSuccess = notice.tone === 'success'
+  const isInfo = notice.tone === 'info'
   return (
     <div
       className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm ${
         isSuccess
           ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-          : 'border-red-200 bg-red-50 text-red-800'
+          : isInfo
+            ? 'border-blue-200 bg-blue-50 text-blue-800'
+            : 'border-red-200 bg-red-50 text-red-800'
       }`}
     >
-      {isSuccess ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />}
+      {isSuccess ? (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+      ) : isInfo ? (
+        <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
+      ) : (
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+      )}
       <div className="flex-1">
         <p>{notice.message}</p>
         {isSuccess && notice.documentId && onOpenDocument ? (
@@ -695,13 +704,50 @@ export function MerchantDashboardScreen() {
       if (uploadForm.totalAmount.trim()) formData.append('totalAmount', uploadForm.totalAmount.trim())
       formData.append('ocrMode', 'hybrid')
 
-      const response = await authFetch('/api/merchant/upload', {
+      let response = await authFetch('/api/merchant/upload', {
         method: 'POST',
         headers: buildClientAuthHeaders(),
         credentials: 'include',
         body: formData,
       })
-      const payload = (await response.json().catch(() => null)) as MerchantUploadResponse | { error?: string } | null
+      let payload = (await response.json().catch(() => null)) as
+        | MerchantUploadResponse
+        | { error?: string; pending?: boolean; jobId?: string }
+        | null
+
+      // Image extraction runs as a background job (40-70s); poll until it finishes.
+      const jobId = payload && 'jobId' in payload ? payload.jobId : undefined
+      if (response.status === 202 && jobId) {
+        setUploadNotice({ tone: 'info', message: 'Reading the bill with AI. This usually takes under a minute...' })
+        const deadline = Date.now() + 180000
+        const query = new URLSearchParams({ jobId, consumerUserId: consumer.userId })
+        while (response.status === 202 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          try {
+            const next = await authFetch(`/api/merchant/upload?${query.toString()}`, {
+              headers: buildClientAuthHeaders(),
+              credentials: 'include',
+            })
+            const nextPayload = (await next.json().catch(() => null)) as typeof payload
+            response = next
+            payload = nextPayload
+          } catch {
+            // A dropped connection says nothing about the job: keep polling until the deadline.
+          }
+        }
+        if (response.status === 202) {
+          // The upload succeeded; only the AI reading is still running on the server.
+          setUploadNotice({
+            tone: 'info',
+            message: 'The bill is uploaded and still being read. It will appear in your bills list shortly.',
+          })
+          setUploadFile(null)
+          setUploadForm({ consumerId: consumer.customId, billId: '', vendor: '', purchaseDate: '', totalAmount: '' })
+          if (fileInputRef.current) fileInputRef.current.value = ''
+          await loadWorkspace()
+          return
+        }
+      }
       if (!response.ok) {
         const message = payload && 'error' in payload && typeof payload.error === 'string'
           ? payload.error
