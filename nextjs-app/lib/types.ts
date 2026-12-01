@@ -126,6 +126,8 @@ export interface Document {
   compliance?: DocumentCompliance;
   productImageAvailable?: boolean;
   productImageGeneratedAt?: string | null;
+  /** False when the original uploaded file was not saved, so it cannot be opened. */
+  sourceAvailable?: boolean;
 }
 
 export interface Reminder {

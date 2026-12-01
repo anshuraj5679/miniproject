@@ -9,7 +9,7 @@ from app.services.generation import GroundedAnswerGenerator
 from app.services.bharat_ai import BharatAIService
 from app.services.dynamodb_store import DynamoDBMirrorStore
 from app.services.ingestion import IngestionService
-from app.services.object_storage import S3ObjectStore
+from app.services.object_storage import get_object_store
 from app.services.planner import QueryPlanner
 from app.services.product_image import ProductImageService
 from app.services.service_centers import ServiceCenterLocator
@@ -27,7 +27,9 @@ class ServiceRegistry:
         self.generator = GroundedAnswerGenerator()
         self.bharat_ai = BharatAIService()
         self.product_images = ProductImageService()
-        self.object_store = S3ObjectStore()
+        # Honours STORAGE_PROVIDER (supabase or s3). Hard-coding S3 here silently disabled
+        # file storage on Supabase deployments, so original bills were never saved.
+        self.object_store = get_object_store()
         self.dynamodb_store = DynamoDBMirrorStore()
         maps_api_key = settings.google_maps_api_key or settings.google_vision_api_key
         self.service_center_locator = ServiceCenterLocator(

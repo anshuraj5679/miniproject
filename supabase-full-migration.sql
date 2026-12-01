@@ -580,3 +580,12 @@ ALTER TABLE public.chunks ADD COLUMN IF NOT EXISTS embedding extensions.vector(7
 -- HNSW index for fast cosine-similarity search (pgvector >= 0.5).
 CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw
     ON public.chunks USING hnsw (embedding extensions.vector_cosine_ops);
+
+-- ============================================================
+-- Storage: private bucket for original bill files (SUPABASE_STORAGE_BUCKET, default "documents").
+-- Files are served only through short-lived signed URLs created by the backend. The backend
+-- also creates this bucket on first upload if it is missing. Safe to re-run.
+-- ============================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('documents', 'documents', false)
+ON CONFLICT (id) DO NOTHING;

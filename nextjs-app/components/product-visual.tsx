@@ -49,6 +49,9 @@ async function ensureProductImage(docId: string): Promise<boolean> {
       return success
     })
     .catch(() => {
+      // e.g. 503 when image generation is turned off: remember it, or every card that
+      // mounts would send the same failing request again.
+      failedImages.add(docId)
       return false
     })
     .finally(() => {

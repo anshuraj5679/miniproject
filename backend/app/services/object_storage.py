@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import mimetypes
 import re
 import uuid
@@ -22,6 +23,8 @@ except Exception:  # pragma: no cover
     httpx = None  # type: ignore[assignment]
 
 from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_filename(filename: str) -> str:
@@ -71,6 +74,31 @@ class SupabaseObjectStore:
             headers["Content-Type"] = content_type
         return headers
 
+    @staticmethod
+    def _is_bucket_missing(response: Any) -> bool:
+        # Supabase answers 400 or 404 with {"error": "Bucket not found", ...}.
+        return response.status_code in {400, 404} and "bucket not found" in response.text.lower()
+
+    def ensure_bucket(self) -> bool:
+        """Create the bucket (private: files are only served through signed URLs). True if it exists now."""
+        if not self.enabled or httpx is None:
+            return False
+        try:
+            response = httpx.post(
+                self._storage_api_url("/bucket"),
+                json={"id": self.bucket, "name": self.bucket, "public": False},
+                headers=self._headers("application/json"),
+                timeout=15,
+            )
+        except Exception as exc:
+            logger.warning("Could not create Supabase Storage bucket %s: %s", self.bucket, exc)
+            return False
+        if response.is_success or "already exists" in response.text.lower():
+            logger.info("Supabase Storage bucket %s is ready", self.bucket)
+            return True
+        logger.warning("Could not create Supabase Storage bucket %s: HTTP %s %s", self.bucket, response.status_code, response.text[:200])
+        return False
+
     def put_bytes(
         self,
         *,
@@ -90,8 +118,11 @@ class SupabaseObjectStore:
 
         try:
             response = httpx.post(url, content=payload, headers=headers, timeout=60)
+            if self._is_bucket_missing(response) and self.ensure_bucket():
+                response = httpx.post(url, content=payload, headers=headers, timeout=60)
             response.raise_for_status()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Supabase Storage upload failed bucket=%s: %s", self.bucket, str(exc)[:300])
             return None
 
         return {

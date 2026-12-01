@@ -1610,12 +1610,17 @@ export function DocumentDetailScreen({ docId }: { docId: string }) {
           <div data-gsap="card" className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
             <button
               onClick={handleOpenSourceInvoice}
-              disabled={sourceUrlLoading}
+              disabled={sourceUrlLoading || document.sourceAvailable === false}
+              title={document.sourceAvailable === false ? 'The original file was not saved for this bill.' : undefined}
               data-gsap-hover="lift"
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-white"
             >
               <ExternalLink className="h-4 w-4" />
-              {sourceUrlLoading ? translateUi('actions.openingInvoice', 'Opening Invoice...') : translateUi('actions.openInvoice', 'Open Source Invoice')}
+              {sourceUrlLoading
+                ? translateUi('actions.openingInvoice', 'Opening Invoice...')
+                : document.sourceAvailable === false
+                  ? translateUi('actions.invoiceFileMissing', 'Original File Not Saved')
+                  : translateUi('actions.openInvoice', 'Open Source Invoice')}
             </button>
             <button
               onClick={handleOpenGoogleCalendar}

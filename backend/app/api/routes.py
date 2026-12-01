@@ -3824,6 +3824,7 @@ def _serialize_document(document: Document) -> DocumentView:
             and (references.get("product_image") or {}).get("generated_at")
             else None
         ),
+        sourceAvailable=bool(str(references.get("storage_key") or "").strip()),
     )
 
 

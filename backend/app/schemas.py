@@ -288,6 +288,8 @@ class DocumentView(BaseModel):
     compliance: DocumentComplianceView | None = None
     productImageAvailable: bool = False
     productImageGeneratedAt: str | None = None
+    # True when the original uploaded file is in storage (GET /documents/{id}/source-url works).
+    sourceAvailable: bool = False
 
 
 class DocumentProductImageGenerateRequest(BaseModel):
