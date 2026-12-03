@@ -2,8 +2,16 @@ services:
   - type: web
     name: safebill-backend
     runtime: python
+    # Closest Render region to the Supabase database (ap-northeast-1, Tokyo).
+    region: singapore
+    # Free instances sleep after 15 min idle; the first request then takes about a minute.
+    plan: free
+    # The backend lives in backend/ of the monorepo; Python version comes from backend/.python-version.
+    rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    # Render only switches traffic to a new deploy once this answers 200.
+    healthCheckPath: /api/v1/health
     envVars:
       - key: ENVIRONMENT
         value: production
@@ -29,6 +37,9 @@ services:
         value: "true"
       - key: OPENROUTER_TIMEOUT_SECONDS
         value: "40"
+      # OpenRouter model for text/vision (the code default is not a valid OpenRouter slug).
+      - key: GEMINI_MODEL
+        value: qwen/qwen2.5-vl-72b-instruct
       # Must accept image input, e.g. google/gemma-4-31b-it:free. Empty = GEMINI_MODEL.
       - key: OPENROUTER_VISION_MODEL
         sync: false
