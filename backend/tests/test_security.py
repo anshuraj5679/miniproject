@@ -47,3 +47,24 @@ def test_user_type_reads_server_managed_app_metadata() -> None:
         "app_metadata": {"user_type": "consumer"},
     }
     assert _extract_user_type(claims) == "consumer"
+
+
+def test_supabase_token_tolerates_small_clock_skew(monkeypatch) -> None:
+    import time
+
+    import jwt as pyjwt
+
+    from app.core import security
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "supabase_url", "")
+    monkeypatch.setattr(settings, "supabase_jwt_secret", "test-secret-for-skew-check-0123456789")
+
+    def token(issued_in: int) -> str:
+        now = int(time.time()) + issued_in
+        claims = {"sub": "u1", "aud": "authenticated", "iat": now, "exp": now + 600}
+        return pyjwt.encode(claims, "test-secret-for-skew-check-0123456789", algorithm="HS256")
+
+    assert security._verify_supabase_jwt(token(10)) is not None  # issuer clock 10s ahead
+    assert security._verify_supabase_jwt(token(120)) is None  # beyond the tolerance

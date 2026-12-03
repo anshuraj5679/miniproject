@@ -14,6 +14,10 @@ except Exception:  # pragma: no cover - optional runtime dependency
     jwt = None  # type: ignore[assignment]
     PyJWKClient = None  # type: ignore[assignment]
 
+# Tolerance for clock differences between Supabase (token issuer) and this server; without
+# it a token issued a second "in the future" is rejected right after sign-in.
+JWT_CLOCK_SKEW_SECONDS = 30
+
 PROMPT_INJECTION_PATTERNS = [
     r"ignore\s+(all\s+)?previous\s+instructions",
     r"reveal\s+(the\s+)?system\s+prompt",
@@ -175,6 +179,7 @@ def _verify_supabase_jwt(token: str) -> dict[str, Any] | None:
                     algorithms=JWKS_ALGORITHMS,
                     audience="authenticated",
                     options={"require": ["exp", "sub"]},
+                    leeway=JWT_CLOCK_SKEW_SECONDS,
                 )
                 if isinstance(claims, dict):
                     return claims
@@ -200,6 +205,7 @@ def _verify_supabase_jwt(token: str) -> dict[str, Any] | None:
                     algorithms=HMAC_ALGORITHMS,
                     audience="authenticated",
                     options={"require": ["exp", "sub"]},
+                    leeway=JWT_CLOCK_SKEW_SECONDS,
                 )
                 if isinstance(claims, dict):
                     return claims
