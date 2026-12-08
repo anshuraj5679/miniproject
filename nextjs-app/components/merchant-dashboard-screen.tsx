@@ -35,6 +35,7 @@ import { apiClient } from '@/lib/api-client'
 import { useAuthStore } from '@/lib/store/auth-store'
 import type { Document, ExtractionReview, InAppNotification, MerchantActivity, MerchantAssignmentAudit } from '@/lib/types'
 import { authFetch } from '@/lib/auth-fetch'
+import { MAX_UPLOAD_BYTES, compressImageForUpload, tooLargeMessage } from '@/lib/image-compress'
 
 type WorkspaceTab = 'upload' | 'manual' | 'reassign'
 type NavigationMode = 'workspace' | 'activity'
@@ -690,7 +691,10 @@ export function MerchantDashboardScreen() {
       applyConsumerToWorkspace(consumer)
 
       const formData = new FormData()
-      formData.append('file', uploadFile)
+      // Stay under Vercel's 4.5 MB request limit (HTTP 413) for large phone photos.
+      const fileToSend = await compressImageForUpload(uploadFile)
+      if (fileToSend.size > MAX_UPLOAD_BYTES) throw new Error(tooLargeMessage(fileToSend))
+      formData.append('file', fileToSend)
       formData.append('merchantUserId', user.userId)
       if (user.name) formData.append('merchantName', user.name)
       if (user.customId) formData.append('merchantCustomId', user.customId)

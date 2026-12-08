@@ -21,6 +21,7 @@ import {
 import { useAuthStore } from '@/lib/store/auth-store'
 import { useGsapReveal } from '@/lib/gsap-helpers'
 import { authFetch } from '@/lib/auth-fetch'
+import { MAX_UPLOAD_BYTES, compressImageForUpload, tooLargeMessage } from '@/lib/image-compress'
 
 interface ScanResult {
   docId: string
@@ -184,8 +185,13 @@ export function ScanScreen() {
     setError(null)
 
     try {
+      // Phone photos are often over Vercel's 4.5 MB request limit (HTTP 413): shrink first.
+      const uploadFile = await compressImageForUpload(file)
+      if (uploadFile.size > MAX_UPLOAD_BYTES) {
+        throw new Error(tooLargeMessage(uploadFile))
+      }
       const formData = new FormData()
-      formData.append('file', file)
+      formData.append('file', uploadFile)
       if (user?.userId && user.userId.trim()) {
         formData.append('userId', user.userId.trim())
       }
@@ -204,12 +210,12 @@ export function ScanScreen() {
       }
 
       let clientOcrText = ''
-      const isImageFile = file.type.startsWith('image/')
+      const isImageFile = uploadFile.type.startsWith('image/')
       if (isImageFile) {
         try {
           const { createWorker } = await import('tesseract.js')
           const worker = await createWorker('eng')
-          const ret = await worker.recognize(file)
+          const ret = await worker.recognize(uploadFile)
           clientOcrText = ret.data.text || ''
           await worker.terminate()
         } catch (err) {
@@ -239,7 +245,9 @@ export function ScanScreen() {
       if (!response.ok) {
         let message = toReadableError(data?.error || data)
         if (message === 'Scan failed. Please try again.') {
-          if (response.status === 504 || response.status === 502) {
+          if (response.status === 413) {
+            message = 'This file is too large to upload. Please use a smaller photo or PDF (under 3.5 MB).'
+          } else if (response.status === 504 || response.status === 502) {
             message = 'Server timed out or is warming up. Please wait 10 seconds and click Start Extraction again.'
           } else if (response.status === 401) {
             message = 'Session expired or unauthorized. Please log out and sign in again.'
