@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -32,13 +33,37 @@ logger = logging.getLogger(__name__)
 _IMAGE_MEDIA_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
 
 
-@lru_cache(maxsize=1)
+def _split(value: str | None) -> list[str]:
+    items: list[str] = []
+    for item in str(value or "").split(","):
+        item = item.strip()
+        if item and item not in items:
+            items.append(item)
+    return items
+
+
+def _api_keys() -> list[str]:
+    """Main key, then GOOGLE_GEMINI_BACKUP_API_KEY (comma-separated). Each Google project has
+    its own free-tier quota, so a backup key from another project helps when one runs out."""
+    settings = get_settings()
+    keys = _split(settings.google_gemini_api_key)[:1]
+    for key in _split(getattr(settings, "google_gemini_backup_api_key", "")):
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+@lru_cache(maxsize=8)
+def _client_for(api_key: str) -> Any:
+    return genai.Client(api_key=api_key)
+
+
 def _client() -> Any:
-    return genai.Client(api_key=get_settings().google_gemini_api_key.strip())
+    return _client_for(_api_keys()[0])
 
 
 def google_gemini_enabled() -> bool:
-    return genai is not None and bool(get_settings().google_gemini_api_key.strip())
+    return genai is not None and bool(_api_keys())
 
 
 def _http_options(timeout_seconds: float, attempts: int = 1) -> Any:
@@ -62,22 +87,46 @@ def _media_type_for(image_bytes: bytes) -> str:
 
 
 def _models() -> list[str]:
+    """Main model, then GOOGLE_GEMINI_FALLBACK_MODEL (comma-separated, tried in order)."""
     settings = get_settings()
-    models = [settings.google_gemini_model.strip(), settings.google_gemini_fallback_model.strip()]
-    return [model for index, model in enumerate(models) if model and model not in models[:index]]
+    models = _split(settings.google_gemini_model)[:1]
+    for model in _split(settings.google_gemini_fallback_model):
+        if model not in models:
+            models.append(model)
+    return models
+
+
+# "High demand" 503s on the free tier usually clear within seconds, so after every model has
+# failed once, wait briefly and go round again before giving up.
+_OVERLOAD_ROUNDS = 2
+_OVERLOAD_PAUSE_SECONDS = 4.0
 
 
 def _generate(*, contents: Any, config: Any) -> Any:
     """generate_content on the main model, then the fallback model if the main one is unavailable."""
     last_error: Exception | None = None
-    for model in _models():
-        try:
-            return _client().models.generate_content(model=model, contents=contents, config=config)
-        except genai_errors.APIError as exc:
-            last_error = exc
-            if getattr(exc, "code", None) not in (404, 429, 500, 503, 504):
-                raise
-            logger.warning("Gemini model %s unavailable (code=%s); trying next model", model, getattr(exc, "code", None))
+    for round_index in range(_OVERLOAD_ROUNDS):
+        if round_index:
+            if getattr(last_error, "code", None) not in (500, 503, 504):
+                break  # quota (429) or retired model (404): waiting will not help
+            logger.warning("All Gemini models overloaded; retrying in %.0fs", _OVERLOAD_PAUSE_SECONDS)
+            time.sleep(_OVERLOAD_PAUSE_SECONDS)
+        for model in _models():
+            for key_index, api_key in enumerate(_api_keys()):
+                try:
+                    return _client_for(api_key).models.generate_content(model=model, contents=contents, config=config)
+                except genai_errors.APIError as exc:
+                    last_error = exc
+                    code = getattr(exc, "code", None)
+                    if code in (401, 403, 429):
+                        # Key rejected or its project's quota is used up: another key can help.
+                        logger.warning("Gemini key #%d failed on %s (code=%s); trying next key", key_index + 1, model, code)
+                        continue
+                    if code not in (404, 500, 503, 504):
+                        raise
+                    # Retired or overloaded model: the same model on another key will not help.
+                    logger.warning("Gemini model %s unavailable (code=%s); trying next model", model, code)
+                    break
     assert last_error is not None
     raise last_error
 

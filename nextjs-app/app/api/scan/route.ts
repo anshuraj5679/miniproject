@@ -353,7 +353,10 @@ export async function POST(request: NextRequest) {
       : DEFAULT_OCR_MODE
     const normalizedManualPurchaseDate = purchaseDate ? toIsoDate(purchaseDate) : ''
     const normalizedManualTotalAmount = totalAmount ? normalizeAmount(totalAmount) : ''
-    const shouldUseAsyncPipeline = ASYNC_SCAN_ENABLED && isImage && !LOCAL_MODES.has(effectiveOcrMode) && !ocrText
+    // Browser OCR text no longer bypasses the AI job queue: it used to, so every scan from the
+    // scan screen (which always sends Tesseract text) skipped the AI engines entirely. The text
+    // now goes to the job as one more vote and as the fallback if the AI engines are down.
+    const shouldUseAsyncPipeline = ASYNC_SCAN_ENABLED && isImage && !LOCAL_MODES.has(effectiveOcrMode)
     let resolvedDocumentId = ''
     let asyncJobStatus: AsyncExtractionJobStatusResponse | null = null
 
@@ -367,6 +370,7 @@ export async function POST(request: NextRequest) {
       if (vendor) asyncFormData.append('vendor', vendor)
       if (normalizedManualPurchaseDate) asyncFormData.append('document_date', normalizedManualPurchaseDate)
       if (normalizedManualTotalAmount) asyncFormData.append('total_amount', normalizedManualTotalAmount)
+      if (ocrText) asyncFormData.append('ocr_text', ocrText)
 
       try {
         const job = await backendApiFetch<AsyncExtractionJobCreateResponse>(

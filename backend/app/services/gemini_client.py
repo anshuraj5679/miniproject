@@ -29,29 +29,43 @@ def get_last_gemini_error() -> str:
     return _last_gemini_error
 
 
+def _backup_api_keys() -> list[str]:
+    """OPENROUTER_BACKUP_API_KEY may hold several comma-separated keys, tried in order."""
+    raw = get_settings().openrouter_backup_api_key or ""
+    keys: list[str] = []
+    for key in raw.split(","):
+        key = key.strip()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
 def _get_api_key() -> str:
     settings = get_settings()
-    key = settings.gemini_api_key.strip() or settings.openrouter_backup_api_key.strip()
+    backups = _backup_api_keys()
+    key = settings.gemini_api_key.strip() or (backups[0] if backups else "")
     if not key:
         raise RuntimeError("OpenRouter API key is not configured. Set GEMINI_API_KEY in .env")
     return key
 
 
-# Main key rejected (401/403), out of credit (402) or rate-limited (429): retry on the backup key.
+# Key rejected (401/403), out of credit (402) or rate-limited (429): retry on the next backup key.
+# Free-tier keys each have their own daily request limit, so extra keys add capacity.
 _SWITCH_KEY_STATUSES = {401, 402, 403, 429}
 
 
 def _post_openrouter(headers: dict[str, str], body: dict[str, Any], timeout: float) -> Any:
     response = httpx.post(_OPENROUTER_URL, headers=headers, json=body, timeout=timeout)
-    backup_key = get_settings().openrouter_backup_api_key.strip()
-    if (
-        response.status_code in _SWITCH_KEY_STATUSES
-        and backup_key
-        and headers.get("Authorization") != f"Bearer {backup_key}"
-    ):
-        logger.warning("OpenRouter main key failed with %s; retrying with the backup key.", response.status_code)
-        backup_headers = {**headers, "Authorization": f"Bearer {backup_key}"}
-        response = httpx.post(_OPENROUTER_URL, headers=backup_headers, json=body, timeout=timeout)
+    tried = {headers.get("Authorization")}
+    for backup_key in _backup_api_keys():
+        if response.status_code not in _SWITCH_KEY_STATUSES:
+            break
+        auth = f"Bearer {backup_key}"
+        if auth in tried:
+            continue
+        tried.add(auth)
+        logger.warning("OpenRouter key failed with %s; retrying with a backup key.", response.status_code)
+        response = httpx.post(_OPENROUTER_URL, headers={**headers, "Authorization": auth}, json=body, timeout=timeout)
     return response
 
 
@@ -84,8 +98,9 @@ def _timeout(cap: float | None = None) -> float:
 def _post_vision(body: dict[str, Any], headers: dict[str, str], timeout: float) -> Any:
     """POST an image request; drop response_format if rejected, then fall back to the free router."""
     response = _post_openrouter(headers, body, timeout)
-    if response.status_code == 400 and "response_format" in body:
-        body = {key: value for key, value in body.items() if key != "response_format"}
+    optional = ("response_format", "reasoning")
+    if response.status_code == 400 and any(key in body for key in optional):
+        body = {key: value for key, value in body.items() if key not in optional}
         response = _post_openrouter(headers, body, timeout)
     if response.status_code in (400, 402, 403, 404, 429) and body.get("model") != _FREE_ROUTER_MODEL:
         logger.warning(
@@ -267,6 +282,73 @@ def gemini_chat(
         raise
 
 
+def _salvage_truncated_json(raw: str) -> dict[str, Any]:
+    """Recover the complete fields of a JSON object that was cut off mid-way.
+
+    Keeps everything up to the last top-level-or-nested comma whose preceding value was
+    complete, then closes the open brackets, e.g. '{"a": 1, "b": "x' -> {"a": 1}.
+    """
+    start = raw.find("{")
+    if start < 0:
+        return {}
+    text = raw[start:]
+    stack: list[str] = []
+    in_string = escaped = False
+    cut_at: int | None = None
+    cut_stack: list[str] = []
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if stack:
+                stack.pop()
+            if not stack:
+                try:
+                    parsed = json.loads(text[: index + 1])
+                except json.JSONDecodeError:
+                    return {}
+                return parsed if isinstance(parsed, dict) else {}
+        elif char == ",":
+            cut_at, cut_stack = index, list(stack)
+    if cut_at is None:
+        return {}
+    try:
+        parsed = json.loads(text[:cut_at] + "".join(reversed(cut_stack)))
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _parse_extraction_json(raw_text: str) -> dict[str, Any]:
+    """Parse a model's JSON answer: plain, inside a ``` fence, or cut off (finish_reason=length)."""
+    candidates = [raw_text]
+    fenced = re.search(r"```(?:json)?\s*\n?(.*?)(?:\n?\s*```|$)", raw_text, re.DOTALL)
+    if fenced:
+        candidates.insert(0, fenced.group(1))
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    for candidate in candidates:
+        salvaged = _salvage_truncated_json(candidate)
+        if salvaged:
+            return salvaged
+    return {}
+
+
 def gemini_extract_image_metadata(image_bytes: bytes, filename: str) -> dict[str, Any]:
     """Extract structured invoice metadata and full text from image/PDF using OpenRouter."""
     if not image_bytes or httpx is None:
@@ -347,7 +429,10 @@ def gemini_extract_image_metadata(image_bytes: bytes, filename: str) -> dict[str
             }
         ],
         "temperature": 0.1,
-        "max_tokens": 4000,
+        # The free router often picks a reasoning model, whose thinking counts against
+        # max_tokens: with 4000 the JSON answer was regularly cut off mid-way.
+        "max_tokens": 8000,
+        "reasoning": {"effort": "low"},
         "response_format": {"type": "json_object"}
     }
 
@@ -358,21 +443,20 @@ def gemini_extract_image_metadata(image_bytes: bytes, filename: str) -> dict[str
         data = response.json()
         choices = data.get("choices", [])
         if not choices:
+            logger.warning("OpenRouter extraction: no choices returned (model=%s)", data.get("model"))
             return {}
+        finish_reason = choices[0].get("finish_reason")
         raw_text = str(choices[0].get("message", {}).get("content") or "").strip()
         if not raw_text:
+            logger.warning("OpenRouter extraction: empty answer (model=%s, finish=%s)", data.get("model"), finish_reason)
             return {}
-        try:
-            parsed = json.loads(raw_text)
-            return parsed if isinstance(parsed, dict) else {}
-        except json.JSONDecodeError:
-            json_match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", raw_text, re.DOTALL)
-            if json_match:
-                try:
-                    return json.loads(json_match.group(1))
-                except Exception:
-                    pass
-            return {}
+        parsed = _parse_extraction_json(raw_text)
+        if not parsed:
+            logger.warning(
+                "OpenRouter extraction: unreadable answer (model=%s, finish=%s, %d chars)",
+                data.get("model"), finish_reason, len(raw_text),
+            )
+        return parsed
     except Exception as e:
         global _last_gemini_error
         _last_gemini_error = str(e)

@@ -601,7 +601,7 @@ def process_pending_async_extraction_jobs(
             routed = _run_image_extraction_router(
                 image_bytes=payload,
                 filename=job.filename,
-                supplied_ocr_text="",
+                supplied_ocr_text=str(request_metadata.get("supplied_ocr_text") or ""),
                 ocr_mode_override=str(request_metadata.get("ocr_mode") or settings.async_extraction_ocr_mode or "hybrid"),
                 bill_id=str(request_metadata.get("bill_id") or "").strip() or None,
                 vendor=str(request_metadata.get("vendor") or "").strip() or None,
@@ -2511,6 +2511,20 @@ def _vision_llm_engine_result(
     }
 
 
+_AI_EXTRACTION_ENGINES = frozenset(
+    {
+        "gemini_vision",
+        "claude_vision",
+        "google_gemini_vision",
+        "google_vision",
+        "aws_bedrock_vision",
+        "aws_bedrock_text",
+        "aws_textract",
+        "aws_textract_proxy",
+    }
+)
+
+
 def _run_image_extraction_router(
     *,
     image_bytes: bytes,
@@ -2775,6 +2789,15 @@ def _run_image_extraction_router(
         field_confidences,
         threshold=float(settings.extraction_review_required_threshold),
     )
+    # Without any AI/cloud engine the fields are regex guesses over raw OCR text, which glues
+    # table columns together (a vendor of "SGST @ 9% 7,199.91" was saved this way). Never
+    # present those as confident: send every key field the user did not type to review.
+    if not local_only_mode and not any(
+        str(result.get("engine") or "") in _AI_EXTRACTION_ENGINES for result in engine_results
+    ):
+        for key in ("bill_id", "vendor", "date", "total_amount", "product_name"):
+            if field_sources.get(key) != "manual_override" and key not in low_conf_fields:
+                low_conf_fields.append(key)
     candidate_texts = [
         str(result.get("text") or "").strip()
         for result in engine_results
@@ -4702,6 +4725,7 @@ def create_image_extraction_job(
     merchant_name: str | None = Form(default=None),
     merchant_custom_id: str | None = Form(default=None),
     ocr_mode: str | None = Form(default=None),
+    ocr_text: str | None = Form(default=None),
     principal: Principal = Depends(require_roles("admin", "analyst", "merchant", "consumer")),
     db: Session = Depends(get_db),
     services: ServiceRegistry = Depends(get_services),
@@ -4761,6 +4785,9 @@ def create_image_extraction_job(
         "merchant_custom_id": str(merchant_custom_id or "").strip(),
         "merchant_email": (str(principal.email or "").strip() if principal.role == "merchant" else ""),
         "ocr_mode": str(ocr_mode or "").strip() or str(settings.async_extraction_ocr_mode or "hybrid"),
+        # Text the browser already read (Tesseract.js): one more vote, and the fallback when
+        # every AI engine is down. Capped so a job row stays small.
+        "supplied_ocr_text": str(ocr_text or "").strip()[:20000],
     }
     if local_worker_enabled:
         request_metadata["inline_image_base64"] = base64.b64encode(payload).decode("ascii")

@@ -306,6 +306,23 @@ def _clean_vendor_name(raw: str) -> str:
     return text.strip(" ,:-")
 
 
+_NOT_A_VENDOR = re.compile(
+    r"%|\b[csiu]?gst\b|\bgstin\b|\bhsn\b|\b(?:sub\s*)?total\b|\bamount\b|\bqty\b|\btax\b|\d[\d,]*\.\d{2}\b",
+    re.IGNORECASE,
+)
+
+
+def _is_plausible_vendor(value: str) -> bool:
+    """False for tax/amount fragments OCR glued onto a seller label, e.g. "Sold By: SGST @ 9% 7,199.91"."""
+    if not value or re.fullmatch(r"[\W_]+", value):
+        return False
+    if _NOT_A_VENDOR.search(value):
+        return False
+    letters = sum(ch.isalpha() for ch in value)
+    digits = sum(ch.isdigit() for ch in value)
+    return letters >= 2 and digits <= letters
+
+
 def _extract_vendor(text: str, lines: list[str]) -> str:
     multiline_match = re.search(
         r"(?im)^\s*(?:sold\s+by|seller|vendor|merchant|supplier|store(?:\s*name)?|shop(?:\s*name)?)\s*[:\-]\s*\n\s*([^\n]{2,120})",
@@ -313,7 +330,7 @@ def _extract_vendor(text: str, lines: list[str]) -> str:
     )
     if multiline_match:
         multiline_value = _clean_vendor_name(multiline_match.group(1))
-        if multiline_value and not re.fullmatch(r"[\W_]+", multiline_value):
+        if _is_plausible_vendor(multiline_value):
             return multiline_value[:255]
 
     labeled = _extract_labeled_value(
@@ -333,7 +350,7 @@ def _extract_vendor(text: str, lines: list[str]) -> str:
     )
     if labeled:
         cleaned_labeled = _clean_vendor_name(labeled)
-        if cleaned_labeled:
+        if _is_plausible_vendor(cleaned_labeled):
             return cleaned_labeled[:255]
 
     ignored_tokens = (

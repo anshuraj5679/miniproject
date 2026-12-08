@@ -131,7 +131,12 @@ class Settings(BaseSettings):
     # is often overloaded on the free tier (503 after ~30s).
     google_gemini_model: str = "gemini-3.1-flash-lite"
     # Tried when the main model is overloaded (503), out of quota (429) or retired (404).
-    google_gemini_fallback_model: str = "gemini-3.6-flash"
+    # Comma-separated, tried in order. gemini-3.6-flash used to be here, but on the free tier it
+    # was overloaded (503) or timed out (504) in every test, while these read invoices correctly.
+    google_gemini_fallback_model: str = "gemini-3.1-flash-lite-preview,gemini-3.5-flash-lite"
+    # Comma-separated keys from other Google projects (each has its own free quota); used when
+    # the main key is rejected or out of quota (401/403/429).
+    google_gemini_backup_api_key: str = ""
     google_gemini_timeout_seconds: float = 45.0
     # --- Semantic search (pgvector + Gemini embeddings); keyword search is the fallback ---
     embeddings_enabled: bool = True
