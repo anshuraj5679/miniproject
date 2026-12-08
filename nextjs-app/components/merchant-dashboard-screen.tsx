@@ -36,6 +36,7 @@ import { useAuthStore } from '@/lib/store/auth-store'
 import type { Document, ExtractionReview, InAppNotification, MerchantActivity, MerchantAssignmentAudit } from '@/lib/types'
 import { authFetch } from '@/lib/auth-fetch'
 import { MAX_UPLOAD_BYTES, compressImageForUpload, tooLargeMessage } from '@/lib/image-compress'
+import { wakeBackend } from '@/lib/wake-backend'
 
 type WorkspaceTab = 'upload' | 'manual' | 'reassign'
 type NavigationMode = 'workspace' | 'activity'
@@ -367,6 +368,8 @@ function EmptyPanel({
 }
 
 export function MerchantDashboardScreen() {
+  // Start waking a sleeping backend now, so the first upload does not time out.
+  useEffect(() => wakeBackend(), [])
   const router = useRouter()
   const { user, clearAuth } = useAuthStore()
   const fileInputRef = useRef<HTMLInputElement>(null)

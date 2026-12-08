@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Image from 'next/image'
 import {
@@ -22,6 +22,7 @@ import { useAuthStore } from '@/lib/store/auth-store'
 import { useGsapReveal } from '@/lib/gsap-helpers'
 import { authFetch } from '@/lib/auth-fetch'
 import { MAX_UPLOAD_BYTES, compressImageForUpload, tooLargeMessage } from '@/lib/image-compress'
+import { wakeBackend } from '@/lib/wake-backend'
 
 interface ScanResult {
   docId: string
@@ -94,6 +95,8 @@ function formatRupee(value: number | null | undefined): string | null {
 }
 
 export function ScanScreen() {
+  // Start waking a sleeping backend now, so it is ready when the user presses Extract.
+  useEffect(() => wakeBackend(), [])
   const router = useRouter()
   const { user, token } = useAuthStore()
   const rootRef = useRef<HTMLDivElement>(null)

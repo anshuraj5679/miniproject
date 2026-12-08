@@ -203,3 +203,23 @@ def test_openrouter_tries_each_backup_key_in_turn(monkeypatch) -> None:
     response = gemini_client._post_openrouter({"Authorization": "Bearer main"}, {}, 5)
     assert response.status_code == 200
     assert used == ["Bearer main", "Bearer b1", "Bearer b2"]
+
+
+def test_openrouter_extraction_switches_thinking_off(monkeypatch) -> None:
+    sent: dict = {}
+
+    def fake_post_vision(body, headers, timeout):
+        sent.update(body)
+        return SimpleNamespace(
+            status_code=200, raise_for_status=lambda: None,
+            json=lambda: {"model": "m", "choices": [{"finish_reason": "stop", "message": {"content": '{"vendor": "Croma"}'}}]},
+        )
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(gemini_client, "_get_api_key", lambda: "k")
+    monkeypatch.setattr(gemini_client, "_get_vision_model", lambda: "openrouter/free")
+    monkeypatch.setattr(gemini_client, "_post_vision", fake_post_vision)
+
+    assert gemini_client.gemini_extract_image_metadata(b"\x89PNG\r\n\x1a\nimg", "bill.png") == {"vendor": "Croma"}
+    assert sent["reasoning"] == {"enabled": False}
+    assert sent["max_tokens"] >= 8000

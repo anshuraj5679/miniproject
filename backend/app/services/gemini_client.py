@@ -429,10 +429,12 @@ def gemini_extract_image_metadata(image_bytes: bytes, filename: str) -> dict[str
             }
         ],
         "temperature": 0.1,
-        # The free router often picks a reasoning model, whose thinking counts against
-        # max_tokens: with 4000 the JSON answer was regularly cut off mid-way.
+        # Every free OpenRouter vision model is a reasoning model, and thinking counts against
+        # max_tokens. {"effort": "low"} was ignored by nemotron (it spent all 8000 tokens
+        # thinking and answered nothing, in production); switching thinking off brought it to
+        # ~900 tokens, and models that ignore the switch still finished within ~4200.
         "max_tokens": 8000,
-        "reasoning": {"effort": "low"},
+        "reasoning": {"enabled": False},
         "response_format": {"type": "json_object"}
     }
 
